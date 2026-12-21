@@ -14,6 +14,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -31,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -252,9 +254,12 @@ private fun JarvisScreen(
                 .padding(horizontal = 18.dp, vertical = 14.dp)
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                Column {
-                    Text("J A R V I S", color = Color(0xFF7DE3FF), fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                    Text("PERSONAL VOICE ASSISTANT • ONLINE AI", color = Color(0xFF7896AD), fontSize = 9.sp, letterSpacing = 1.sp)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Image(painter = painterResource(id = R.drawable.jarvis_logo), contentDescription = "JARVIS neon AI logo", modifier = Modifier.size(48.dp))
+                    Column {
+                        Text("J A R V I S", color = Color(0xFF7DE3FF), fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                        Text("PERSONAL VOICE ASSISTANT • ONLINE AI", color = Color(0xFF7896AD), fontSize = 9.sp, letterSpacing = 1.sp)
+                    }
                 }
                 TextButton(onClick = { apiKey = initialKey(); showSettings = true }) { Text("⚙ API", color = Color(0xFF8BEAFF), fontWeight = FontWeight.Bold) }
                 Surface(shape = CircleShape, color = Color(0xFF12334B)) {

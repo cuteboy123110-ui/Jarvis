@@ -30,9 +30,19 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import android.os.Handler
+import android.os.Looper
+import java.util.concurrent.TimeUnit
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -44,6 +54,9 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var recognizer: SpeechRecognizer? = null
     private var resultCallback: ((String) -> Unit)? = null
     private var statusCallback: ((String) -> Unit)? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val http = OkHttpClient.Builder().callTimeout(45, TimeUnit.SECONDS).build()
+    private val prefs by lazy { getSharedPreferences("jarvis_private_settings", MODE_PRIVATE) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -64,7 +77,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 override fun onEvent(eventType: Int, params: Bundle?) {}
             })
         }
-        setContent { JarvisScreen(::listen, ::speak, ::setCallbacks, ::handleCommand) }
+        setContent { JarvisScreen(::listen, ::speak, ::setCallbacks, ::handleCommand, ::askOnline, { prefs.getString("openai_api_key", "").orEmpty() }, { prefs.edit().putString("openai_api_key", it.trim()).apply() }) }
     }
 
     private fun setCallbacks(result: (String) -> Unit, status: (String) -> Unit) {
@@ -86,7 +99,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "jarvis_reply")
     }
 
-    private fun handleCommand(raw: String): String {
+    private fun handleCommand(raw: String): String? {
         val phrase = raw.trim()
         val c = phrase.lowercase(Locale.ROOT)
         return try {
@@ -144,7 +157,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 c.contains("who are you") || c.contains("तुम कौन") ->
                     "I'm JARVIS, your personal voice assistant. I can open apps, search the web, tell time and date, and help with phone shortcuts."
                 c.contains("thank") || c.contains("धन्यवाद") -> "You're welcome, Sir."
-                else -> "I heard: $phrase. I can currently open apps, search Google, open settings, dial a number, set an alarm, and tell the time or date."
+                else -> null
             }
         } catch (_: Exception) {
             "I couldn't complete that action. Please check whether the required app is installed."
@@ -155,6 +168,24 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         val launch = packageManager.getLaunchIntentForPackage(packageName)
         if (launch != null) startActivity(launch) else return "$label is not installed on this phone."
         return "Opening $label."
+    }
+
+    private fun askOnline(prompt: String, callback: (String) -> Unit) {
+        val key = prefs.getString("openai_api_key", "").orEmpty()
+        if (key.isBlank()) { callback("Online AI is not configured. Tap API settings and add your OpenAI API key. Keep it private."); return }
+        Thread {
+            val answer = try {
+                val messages = JSONArray().put(JSONObject().put("role", "system").put("content", "You are JARVIS, a helpful personal voice assistant. Reply in the user's language, especially Hindi or Hinglish. Be concise for spoken answers. Never claim you performed a phone action unless the app actually did it.")).put(JSONObject().put("role", "user").put("content", prompt))
+                val payload = JSONObject().put("model", "gpt-4o-mini").put("messages", messages).put("temperature", 0.5)
+                val request = Request.Builder().url("https://api.openai.com/v1/chat/completions").header("Authorization", "Bearer " + key).header("Content-Type", "application/json").post(payload.toString().toRequestBody("application/json".toMediaType())).build()
+                http.newCall(request).execute().use { response ->
+                    val raw = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) "Online AI request failed (" + response.code + "). Check your API key and internet connection."
+                    else JSONObject(raw).optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content")?.takeIf { it.isNotBlank() } ?: "I couldn't create an answer. Please try again."
+                }
+            } catch (_: Exception) { "I couldn't connect to online AI. Please check your internet connection and API key." }
+            mainHandler.post { callback(answer) }
+        }.start()
     }
 
     override fun onInit(status: Int) {
@@ -178,10 +209,16 @@ private fun JarvisScreen(
     listen: () -> Unit,
     speak: (String) -> Unit,
     setCallbacks: ((String) -> Unit, (String) -> Unit) -> Unit,
-    handleCommand: (String) -> String
+    handleCommand: (String) -> String?,
+    askOnline: (String, (String) -> Unit) -> Unit,
+    initialKey: () -> String,
+    saveKey: (String) -> Unit
 ) {
     var status by remember { mutableStateOf("Ready when you are, Sir") }
     var input by remember { mutableStateOf("") }
+    var showSettings by remember { mutableStateOf(false) }
+    var apiKey by remember { mutableStateOf(initialKey()) }
+    var busy by remember { mutableStateOf(false) }
     val messages = remember { mutableStateListOf(ChatLine("Hello Sir. I'm JARVIS. Tap the microphone or type a command.", false)) }
     val context = androidx.compose.ui.platform.LocalContext.current
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -191,11 +228,14 @@ private fun JarvisScreen(
     fun submit(text: String) {
         if (text.isBlank()) return
         messages.add(ChatLine(text.trim(), true))
-        val reply = handleCommand(text)
-        messages.add(ChatLine(reply, false))
-        status = "Ready"
-        speak(reply)
         input = ""
+        val reply = handleCommand(text)
+        if (reply != null) {
+            messages.add(ChatLine(reply, false)); status = "Ready"; speak(reply)
+        } else {
+            busy = true; status = "JARVIS is thinking online…"
+            askOnline(text) { onlineReply -> messages.add(ChatLine(onlineReply, false)); busy = false; status = "Ready"; speak(onlineReply) }
+        }
     }
 
     setCallbacks({ phrase ->
@@ -214,8 +254,9 @@ private fun JarvisScreen(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                 Column {
                     Text("J A R V I S", color = Color(0xFF7DE3FF), fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                    Text("PERSONAL VOICE ASSISTANT", color = Color(0xFF7896AD), fontSize = 10.sp, letterSpacing = 1.5.sp)
+                    Text("PERSONAL VOICE ASSISTANT • ONLINE AI", color = Color(0xFF7896AD), fontSize = 9.sp, letterSpacing = 1.sp)
                 }
+                TextButton(onClick = { apiKey = initialKey(); showSettings = true }) { Text("⚙ API", color = Color(0xFF8BEAFF), fontWeight = FontWeight.Bold) }
                 Surface(shape = CircleShape, color = Color(0xFF12334B)) {
                     Text("AI", color = Color(0xFF8BEAFF), modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp), fontWeight = FontWeight.Bold)
                 }
@@ -280,12 +321,13 @@ private fun JarvisScreen(
                         cursorColor = Color(0xFF55D6FF)
                     )
                 )
-                Button(onClick = { submit(input) }, shape = CircleShape, contentPadding = PaddingValues(0.dp), modifier = Modifier.size(52.dp)) {
-                    Text("➤", fontSize = 22.sp)
+                Button(onClick = { submit(input) }, enabled = !busy, shape = CircleShape, contentPadding = PaddingValues(0.dp), modifier = Modifier.size(52.dp)) {
+                    Text(if (busy) "…" else "➤", fontSize = 22.sp)
                 }
             }
             Spacer(Modifier.height(5.dp))
             Text("Try: “open YouTube” • “what time is it?” • “set alarm 6:30”", color = Color(0xFF66839A), fontSize = 10.sp)
+            if (showSettings) AlertDialog(onDismissRequest = { showSettings = false }, title = { Text("Online AI setup") }, text = { Column { Text("Paste your OpenAI API key. It is saved in this app's private storage; do not share it or commit it to GitHub."); Spacer(Modifier.height(12.dp)); OutlinedTextField(value = apiKey, onValueChange = { apiKey = it }, label = { Text("OpenAI API key") }, singleLine = true, visualTransformation = PasswordVisualTransformation()) } }, confirmButton = { TextButton(onClick = { saveKey(apiKey); showSettings = false }) { Text("Save key") } }, dismissButton = { TextButton(onClick = { showSettings = false }) { Text("Cancel") } })
         }
     }
 }

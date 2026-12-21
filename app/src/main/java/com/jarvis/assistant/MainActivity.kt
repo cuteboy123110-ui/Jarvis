@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.Build
 import android.provider.AlarmClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -79,7 +80,27 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 override fun onEvent(eventType: Int, params: Bundle?) {}
             })
         }
-        setContent { JarvisScreen(::listen, ::speak, ::setCallbacks, ::handleCommand, ::askOnline, { prefs.getString("openai_api_key", "").orEmpty() }, { prefs.edit().putString("openai_api_key", it.trim()).apply() }) }
+        setContent { JarvisScreen(::listen, ::speak, ::setCallbacks, ::handleCommand, ::askOnline, { prefs.getString("openai_api_key", "").orEmpty() }, { prefs.edit().putString("openai_api_key", it.trim()).apply() }, ::setWakeListening) }
+    }
+
+    private fun setWakeListening(enabled: Boolean) {
+        val intent = Intent(this, WakeWordService::class.java)
+        if (enabled) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                statusCallback?.invoke("Microphone permission is required for Hey JARVIS.")
+                return
+            }
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
+        } else stopService(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra("jarvis_wake", false)) {
+            statusCallback?.invoke("Hey JARVIS detected. Listening…")
+            mainHandler.postDelayed({ listen() }, 500)
+        }
     }
 
     private fun setCallbacks(result: (String) -> Unit, status: (String) -> Unit) {
@@ -193,6 +214,10 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
             val result = tts?.setLanguage(Locale("en", "IN"))
+            val maleVoice = tts?.voices?.firstOrNull {
+                it.locale.language == "en" && (it.name.contains("male", true) || it.name.contains("david", true) || it.name.contains("alex", true))
+            }
+            if (maleVoice != null) tts?.voice = maleVoice
             if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
                 tts?.language = Locale.US
             }
@@ -214,13 +239,15 @@ private fun JarvisScreen(
     handleCommand: (String) -> String?,
     askOnline: (String, (String) -> Unit) -> Unit,
     initialKey: () -> String,
-    saveKey: (String) -> Unit
+    saveKey: (String) -> Unit,
+    setWakeListening: (Boolean) -> Unit
 ) {
     var status by remember { mutableStateOf("Ready when you are, Sir") }
     var input by remember { mutableStateOf("") }
     var showSettings by remember { mutableStateOf(false) }
     var apiKey by remember { mutableStateOf(initialKey()) }
     var busy by remember { mutableStateOf(false) }
+    var wakeEnabled by remember { mutableStateOf(false) }
     val messages = remember { mutableStateListOf(ChatLine("Hello Sir. I'm JARVIS. Tap the microphone or type a command.", false)) }
     val context = androidx.compose.ui.platform.LocalContext.current
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -261,7 +288,12 @@ private fun JarvisScreen(
                         Text("PERSONAL VOICE ASSISTANT • ONLINE AI", color = Color(0xFF7896AD), fontSize = 9.sp, letterSpacing = 1.sp)
                     }
                 }
-                TextButton(onClick = { apiKey = initialKey(); showSettings = true }) { Text("⚙ API", color = Color(0xFF8BEAFF), fontWeight = FontWeight.Bold) }
+                Column(horizontalAlignment = Alignment.End) {
+                    TextButton(onClick = { apiKey = initialKey(); showSettings = true }) { Text("⚙ API", color = Color(0xFF8BEAFF), fontWeight = FontWeight.Bold) }
+                    TextButton(onClick = { wakeEnabled = !wakeEnabled; setWakeListening(wakeEnabled); status = if (wakeEnabled) "Hey JARVIS background listening requested" else "Wake word stopped" }) {
+                        Text(if (wakeEnabled) "● WAKE ON" else "○ WAKE OFF", color = Color(0xFF8BEAFF), fontSize = 10.sp)
+                    }
+                }
                 Surface(shape = CircleShape, color = Color(0xFF12334B)) {
                     Text("AI", color = Color(0xFF8BEAFF), modifier = Modifier.padding(horizontal = 15.dp, vertical = 10.dp), fontWeight = FontWeight.Bold)
                 }
